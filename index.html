@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="ml">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ഫോട്ടോ എഡിറ്റർ</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: sans-serif; background: #1e1e1e; color: #eee; display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 8px 12px; background: #111; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button, label.btn { background: #3a7bd5; color: #fff; border: 0; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+  button.sec { background: #444; }
+  button.on { background: #d5833a; }
+  main { flex: 1; display: flex; min-height: 0; flex-wrap: wrap; }
+  #stage { flex: 1; min-width: 260px; display: flex; align-items: center; justify-content: center; overflow: auto; background: #2b2b2b; padding: 10px; }
+  canvas { max-width: 100%; max-height: 100%; background: #fff; box-shadow: 0 0 10px #000; touch-action: none; }
+  aside { width: 280px; max-width: 100%; background: #252525; padding: 12px; overflow-y: auto; }
+  aside h3 { margin: 12px 0 6px; font-size: 14px; color: #8ab4ff; }
+  .row { margin: 6px 0; font-size: 13px; }
+  .row input[type=range] { width: 100%; }
+  .layer { padding: 6px; margin: 4px 0; background: #333; border-radius: 4px; font-size: 13px; cursor: pointer; }
+  .layer.active { outline: 2px solid #3a7bd5; }
+  input[type=text], input[type=number] { width: 100%; padding: 6px; border-radius: 4px; border: 0; }
+</style>
+</head>
+<body>
+<header>
+  <label class="btn">ചിത്രം തുറക്കുക<input type="file" id="file" accept="image/*" hidden></label>
+  <button class="sec" id="crop">ക്രോപ്പ്</button>
+  <button id="download">ഡൗൺലോഡ്</button>
+</header>
+<main>
+  <div id="stage"><canvas id="c" width="800" height="600"></canvas></div>
+  <aside>
+    <h3>ലെയേഴ്സ്</h3>
+    <div id="layers"></div>
+    <button class="sec" id="addImg">ചിത്രം ലെയറായി ചേർക്കുക</button>
+    <input type="file" id="fileLayer" accept="image/*" hidden>
+    <button class="sec" id="delLayer">ലെയർ ഒഴിവാക്കുക</button>
+
+    <h3>അഡ്ജസ്റ്റ്മെന്റ്സ്</h3>
+    <div class="row">ബ്രൈറ്റ്നസ്<input type="range" id="brightness" min="0" max="200" value="100"></div>
+    <div class="row">കോൺട്രാസ്റ്റ്<input type="range" id="contrast" min="0" max="200" value="100"></div>
+    <div class="row">സാച്ചുറേഷൻ<input type="range" id="saturate" min="0" max="200" value="100"></div>
+    <div class="row">ബ്ലർ<input type="range" id="blur" min="0" max="20" value="0"></div>
+    <div class="row">ഗ്രേസ്കെയിൽ<input type="range" id="gray" min="0" max="100" value="0"></div>
+    <div class="row">സെപിയ<input type="range" id="sepia" min="0" max="100" value="0"></div>
+    <div class="row">സുതാര്യത<input type="range" id="opacity" min="0" max="100" value="100"></div>
+
+    <h3>ടെക്സ്റ്റ്</h3>
+    <div class="row"><input type="text" id="txt" placeholder="ഇവിടെ എഴുതുക"></div>
+    <div class="row">വലുപ്പം<input type="number" id="txtSize" value="48"></div>
+    <div class="row">നിറം<input type="color" id="txtColor" value="#ffffff"></div>
+    <button id="addText">ടെക്സ്റ്റ് ചേർക്കുക</button>
+  </aside>
+</main>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let layers = [];
+let active = -1;
+let cropMode = false;
+let cropRect = null;
+let drag = null;
+
+const SLIDERS = ['brightness', 'contrast', 'saturate', 'blur', 'gray', 'sepia', 'opacity'];
+
+function filterString(l) {
+  return `brightness(${l.brightness}%) contrast(${l.contrast}%) saturate(${l.saturate}%) blur(${l.blur}px) grayscale(${l.gray}%) sepia(${l.sepia}%)`;
+}
+
+function drawLayers(target) {
+  target.clearRect(0, 0, canvas.width, canvas.height);
+  layers.forEach(l => {
+    target.save();
+    target.globalAlpha = l.opacity / 100;
+    target.filter = filterString(l);
+    if (l.type === 'image') {
+      target.drawImage(l.img, l.x, l.y, l.w, l.h);
+    } else {
+      target.fillStyle = l.color;
+      target.font = `bold ${l.size}px sans-serif`;
+      target.textBaseline = 'top';
+      target.fillText(l.text, l.x, l.y);
+    }
+    target.restore();
+  });
+}
+
+function render() {
+  drawLayers(ctx);
+  if (cropMode && cropRect) {
+    const x = Math.min(cropRect.x1, cropRect.x2), y = Math.min(cropRect.y1, cropRect.y2);
+    const w = Math.abs(cropRect.x2 - cropRect.x1), h = Math.abs(cropRect.y2 - cropRect.y1);
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.beginPath();
+    ctx.rect(0, 0, canvas.width, canvas.height);
+    ctx.rect(x, y, w, h);
+    ctx.fill('evenodd');
+    ctx.strokeStyle = '#fff';
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
+  }
+  renderLayerList();
+}
+
+function renderLayerList() {
+  const box = document.getElementById('layers');
+  box.innerHTML = '';
+  layers.forEach((l, i) => {
+    const d = document.createElement('div');
+    d.className = 'layer' + (i === active ? ' active' : '');
+    d.textContent = (l.type === 'image' ? 'ചിത്രം ' : 'ടെക്സ്റ്റ്: ') + (l.text || (i + 1));
+    d.onclick = () => { active = i; syncSliders(); render(); };
+    box.appendChild(d);
+  });
+}
+
+function newLayer(props) {
+  return Object.assign({ x: 0, y: 0, brightness: 100, contrast: 100, saturate: 100, blur: 0, gray: 0, sepia: 0, opacity: 100 }, props);
+}
+
+function loadImage(file, asBase) {
+  const img = new Image();
+  img.onload = () => {
+    if (asBase) {
+      canvas.width = img.width;
+      canvas.height = img.height;
+      layers = [];
+    }
+    const scale = Math.min(1, canvas.width / img.width, canvas.height / img.height);
+    layers.push(newLayer({ type: 'image', img, w: img.width * scale, h: img.height * scale }));
+    active = layers.length - 1;
+    syncSliders();
+    render();
+  };
+  img.src = URL.createObjectURL(file);
+}
+
+function syncSliders() {
+  const l = layers[active];
+  SLIDERS.forEach(id => {
+    document.getElementById(id).value = l ? l[id] : (id === 'blur' || id === 'gray' || id === 'sepia' ? 0 : 100);
+  });
+}
+
+document.getElementById('file').onchange = e => {
+  if (e.target.files[0]) loadImage(e.target.files[0], true);
+  e.target.value = '';
+};
+document.getElementById('addImg').onclick = () => document.getElementById('fileLayer').click();
+document.getElementById('fileLayer').onchange = e => {
+  if (e.target.files[0]) loadImage(e.target.files[0], false);
+  e.target.value = '';
+};
+
+document.getElementById('delLayer').onclick = () => {
+  if (active < 0) return;
+  layers.splice(active, 1);
+  active = layers.length - 1;
+  syncSliders();
+  render();
+};
+
+SLIDERS.forEach(id => {
+  document.getElementById(id).oninput = e => {
+    if (active < 0) return;
+    layers[active][id] = Number(e.target.value);
+    render();
+  };
+});
+
+document.getElementById('addText').onclick = () => {
+  const text = document.getElementById('txt').value.trim();
+  if (!text) return;
+  const size = Number(document.getElementById('txtSize').value) || 48;
+  const color = document.getElementById('txtColor').value;
+  layers.push(newLayer({
+    type: 'text', text, size, color,
+    x: canvas.width * 0.1, y: canvas.height * 0.1
+  }));
+  active = layers.length - 1;
+  document.getElementById('txt').value = '';
+  syncSliders();
+  render();
+};
+
+function canvasPos(e) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - r.left) * canvas.width / r.width,
+    y: (e.clientY - r.top) * canvas.height / r.height
+  };
+}
+
+function layerBounds(l) {
+  if (l.type === 'image') return { x: l.x, y: l.y, w: l.w, h: l.h };
+  ctx.save();
+  ctx.font = `bold ${l.size}px sans-serif`;
+  const w = ctx.measureText(l.text).width;
+  ctx.restore();
+  return { x: l.x, y: l.y, w, h: l.size * 1.2 };
+}
+
+function hitTest(p) {
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const b = layerBounds(layers[i]);
+    if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) return i;
+  }
+  return -1;
+}
+
+canvas.addEventListener('pointerdown', e => {
+  const p = canvasPos(e);
+  canvas.setPointerCapture(e.pointerId);
+  if (cropMode) {
+    cropRect = { x1: p.x, y1: p.y, x2: p.x, y2: p.y };
+    render();
+    return;
+  }
+  const i = hitTest(p);
+  if (i >= 0) {
+    active = i;
+    drag = { dx: p.x - layers[i].x, dy: p.y - layers[i].y };
+    syncSliders();
+    render();
+  }
+});
+
+canvas.addEventListener('pointermove', e => {
+  const p = canvasPos(e);
+  if (cropMode && cropRect && e.buttons) {
+    cropRect.x2 = Math.max(0, Math.min(canvas.width, p.x));
+    cropRect.y2 = Math.max(0, Math.min(canvas.height, p.y));
+    render();
+  } else if (drag && active >= 0) {
+    layers[active].x = p.x - drag.dx;
+    layers[active].y = p.y - drag.dy;
+    render();
+  }
+});
+
+canvas.addEventListener('pointerup', () => { drag = null; });
+
+const cropBtn = document.getElementById('crop');
+cropBtn.onclick = () => {
+  if (!layers.length) return;
+  if (!cropMode) {
+    cropMode = true;
+    cropRect = null;
+    cropBtn.textContent = 'ക്രോപ്പ് ഉറപ്പിക്കുക';
+    cropBtn.classList.add('on');
+    canvas.style.cursor = 'crosshair';
+    return;
+  }
+  if (cropRect) {
+    const x = Math.round(Math.min(cropRect.x1, cropRect.x2));
+    const y = Math.round(Math.min(cropRect.y1, cropRect.y2));
+    const w = Math.round(Math.abs(cropRect.x2 - cropRect.x1));
+    const h = Math.round(Math.abs(cropRect.y2 - cropRect.y1));
+    if (w > 5 && h > 5) {
+      drawLayers(ctx);
+      const tmp = document.createElement('canvas');
+      tmp.width = w; tmp.height = h;
+      tmp.getContext('2d').drawImage(canvas, x, y, w, h, 0, 0, w, h);
+      const img = new Image();
+      img.onload = () => {
+        canvas.width = w;
+        canvas.height = h;
+        layers = [newLayer({ type: 'image', img, w, h })];
+        active = 0;
+        syncSliders();
+        render();
+      };
+      img.src = tmp.toDataURL('image/png');
+    }
+  }
+  cropMode = false;
+  cropRect = null;
+  cropBtn.textContent = 'ക്രോപ്പ്';
+  cropBtn.classList.remove('on');
+  canvas.style.cursor = '';
+  render();
+};
+
+document.getElementById('download').onclick = () => {
+  const wasCrop = cropMode;
+  cropMode = false;
+  drawLayers(ctx);
+  canvas.toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'edited-photo.png';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    cropMode = wasCrop;
+    render();
+  }, 'image/png');
+};
+
+render();
+</script>
+</body>
+      </html>
